@@ -1,0 +1,105 @@
+# 로컬 부하 테스트 전용 구성. 실행은 ./loadtest/run.sh (README 참고)
+#
+# 컨테이너마다 CPU 코어(cpuset)를 따로 고정해, 부하를 만드는 k6가 서버의 CPU를 빼앗지 않게 한다.
+# 코어 수는 설계 사양에 맞춘다: api = c7g.large(2 vCPU), Redis = m7g.large(2 vCPU).
+# Docker Desktop의 CPU를 11개 이상으로 잡아야 한다 (Settings → Resources).
+#
+# 시크릿은 테스트 전용 값이다. 운영에 쓰지 않는다.
+name: ticketing-loadtest
+
+x-app-env: &app-env
+  REDIS_HOST: redis
+  REDIS_PORT: "6379"
+  REDIS_PASSWORD: loadtest-redis
+  DB_HOST: mysql
+  DB_PORT: "3306"
+  DB_NAME: ticketing
+  DB_USERNAME: ticketing
+  DB_PASSWORD: loadtest-db
+  JWT_SECRET: loadtest-jwt-secret-only-for-local-load-test-0123456789
+  JWT_ISSUER: auth-backend
+
+services:
+  redis:
+    image: redis:7.4
+    command:
+      - redis-server
+      - --requirepass
+      - loadtest-redis
+      - --appendonly
+      - "yes"
+      - --appendfsync
+      - always
+      - --maxmemory-policy
+      - noeviction
+      # 100μs보다 오래 걸린 명령을 SLOWLOG에 남긴다
+      - --slowlog-log-slower-than
+      - "100"
+      # 1ms 이상 걸린 이벤트(AOF fsync 등)를 LATENCY로 기록한다
+      - --latency-monitor-threshold
+      - "1"
+    cpuset: "2-3"
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "loadtest-redis", "--no-auth-warning", "ping"]
+      interval: 2s
+      retries: 15
+
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: loadtest-root
+      MYSQL_DATABASE: ticketing
+      MYSQL_USER: ticketing
+      MYSQL_PASSWORD: loadtest-db
+      TZ: Asia/Seoul
+    cpuset: "4-5"
+    mem_limit: 1g
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-ploadtest-root"]
+      interval: 2s
+      retries: 30
+
+  api:
+    build: ../api
+    environment:
+      <<: *app-env
+    cpuset: "0-1"
+    mem_limit: 2g
+    ports:
+      - "8080:8080"
+    sysctls:
+      # Tomcat accept-count(2000)가 실제로 쓰이려면 OS 연결 대기열도 커야 한다
+      net.core.somaxconn: 4096
+    ulimits:
+      nofile: 65535
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  archiver:
+    build: ../archiver
+    environment:
+      <<: *app-env
+      ARCHIVER_EVENT_IDS: day1,warmup
+    cpuset: "6"
+    mem_limit: 768m
+    depends_on:
+      redis:
+        condition: service_healthy
+      mysql:
+        condition: service_healthy
+
+  # docker compose run 으로만 실행한다
+  k6:
+    image: grafana/k6:latest
+    profiles: ["k6"]
+    environment:
+      BASE_URL: http://api:8080
+      JWT_SECRET: loadtest-jwt-secret-only-for-local-load-test-0123456789
+    volumes:
+      - ./:/scripts
+    cpuset: "7-10"
+    mem_limit: 2g
+    ulimits:
+      nofile: 65535
