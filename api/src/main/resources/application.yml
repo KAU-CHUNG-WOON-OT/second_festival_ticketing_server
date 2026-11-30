@@ -25,7 +25,21 @@ management:
   endpoints:
     web:
       exposure:
-        include: health,info
+        # metrics: 구간별 응답 시간 확인용. ALB는 /api/* 만 앱으로 넘기므로 외부에 노출되지 않는다
+        include: health,info,metrics
+  metrics:
+    distribution:
+      percentiles:
+        http.server.requests: 0.5,0.95,0.99
+
+# 티켓팅 설정
+ticket:
+  # 이벤트 설정(ticket:{eventId}:config) 캐시 시간
+  event-cache-ttl: 1s
+  # 사용자별 요청 제한: window 동안 count회까지
+  rate-limit:
+    count: 3
+    window: 1s
 
 # 인증 서버와 같은 값이어야 토큰을 검증할 수 있다. 시크릿은 32바이트 이상
 jwt:
