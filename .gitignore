@@ -53,3 +53,6 @@ crash.log
 tokens.txt
 failures.log
 summary.json
+
+### 로컬 부하 테스트 결과 ###
+loadtest/results/
