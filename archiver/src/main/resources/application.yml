@@ -12,6 +12,7 @@ spring:
       host: ${REDIS_HOST:localhost}
       port: ${REDIS_PORT:6379}
       password: ${REDIS_PASSWORD:}
+      # XREADGROUP BLOCK(archiver.block)보다 길어야 대기 중 타임아웃이 나지 않는다
       timeout: 2s
   datasource:
     url: jdbc:mysql://${DB_HOST:localhost}:${DB_PORT:3306}/${DB_NAME:ticketing}
@@ -21,3 +22,15 @@ spring:
     open-in-view: false
     hibernate:
       ddl-auto: ${JPA_DDL_AUTO:validate}
+  # 시작 시 schema.sql 실행 (CREATE TABLE IF NOT EXISTS)
+  sql:
+    init:
+      mode: always
+
+archiver:
+  event-ids: ${ARCHIVER_EVENT_IDS:day1,day2}
+  group: archiver
+  # 재시작해도 같은 이름이어야 자기 PEL을 이어서 처리한다
+  consumer: ${ARCHIVER_CONSUMER:archiver-1}
+  batch-size: 100
+  block: 1s
