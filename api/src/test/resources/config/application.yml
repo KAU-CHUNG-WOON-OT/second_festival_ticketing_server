@@ -2,3 +2,7 @@
 jwt:
   secret: test-secret-for-ticketing-api-must-be-at-least-64-bytes-long-to-allow-hs512
   issuer: auth-backend
+
+# 설정을 바꾼 결과를 바로 확인하도록 이벤트 설정을 캐시하지 않는다
+ticket:
+  event-cache-ttl: 0s
