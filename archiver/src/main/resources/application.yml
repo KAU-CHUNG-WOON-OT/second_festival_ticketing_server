@@ -7,6 +7,9 @@ spring:
   threads:
     virtual:
       enabled: true
+  main:
+    # 작업 스레드가 가상 스레드(항상 데몬)이고 웹 서버도 없어서, 이 값이 없으면 main이 끝나는 순간 JVM이 종료된다
+    keep-alive: true
   data:
     redis:
       host: ${REDIS_HOST:localhost}
