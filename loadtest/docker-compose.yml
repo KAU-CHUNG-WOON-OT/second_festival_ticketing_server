@@ -1,7 +1,9 @@
 # 로컬 부하 테스트 전용 구성. 실행은 ./loadtest/run.sh (README 참고)
 #
+# 설계처럼 api 2대를 로드 밸런서(nginx, ALB 역할) 뒤에 둔다.
 # 컨테이너마다 CPU 코어(cpuset)를 따로 고정해, 부하를 만드는 k6가 서버의 CPU를 빼앗지 않게 한다.
-# 코어 수는 설계 사양에 맞춘다: api = c7g.large(2 vCPU), Redis = m7g.large(2 vCPU).
+#   api1 0-1 · api2 2-3 (각 c7g.large처럼 2코어) · redis 4 · mysql 5 · archiver 6 · nginx 7 · k6 8-10
+# Redis는 명령을 메인 스레드 하나로 실행하고 1대 테스트에서 0.1코어만 썼으므로 1코어를 준다.
 # Docker Desktop의 CPU를 11개 이상으로 잡아야 한다 (Settings → Resources).
 #
 # 시크릿은 테스트 전용 값이다. 운영에 쓰지 않는다.
@@ -18,6 +20,21 @@ x-app-env: &app-env
   DB_PASSWORD: loadtest-db
   JWT_SECRET: loadtest-jwt-secret-only-for-local-load-test-0123456789
   JWT_ISSUER: auth-backend
+
+# api 서버 한 대. api1, api2가 같은 설정을 쓴다
+x-api: &api
+  build: ../api
+  environment:
+    <<: *app-env
+  mem_limit: 512m
+  sysctls:
+    # Tomcat accept-count(2000)가 실제로 쓰이려면 OS 연결 대기열도 커야 한다
+    net.core.somaxconn: 4096
+  ulimits:
+    nofile: 65535
+  depends_on:
+    redis:
+      condition: service_healthy
 
 services:
   redis:
@@ -38,7 +55,7 @@ services:
       # 1ms 이상 걸린 이벤트(AOF fsync 등)를 LATENCY로 기록한다
       - --latency-monitor-threshold
       - "1"
-    cpuset: "2-3"
+    cpuset: "4"
     mem_limit: 512m
     healthcheck:
       test: ["CMD", "redis-cli", "-a", "loadtest-redis", "--no-auth-warning", "ping"]
@@ -53,29 +70,39 @@ services:
       MYSQL_USER: ticketing
       MYSQL_PASSWORD: loadtest-db
       TZ: Asia/Seoul
-    cpuset: "4-5"
+    cpuset: "5"
     mem_limit: 1g
     healthcheck:
       test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-ploadtest-root"]
       interval: 2s
       retries: 30
 
-  api:
-    build: ../api
-    environment:
-      <<: *app-env
+  api1:
+    <<: *api
     cpuset: "0-1"
-    mem_limit: 2g
     ports:
-      - "8080:8080"
+      - "8081:8080"
+
+  api2:
+    <<: *api
+    cpuset: "2-3"
+    ports:
+      - "8082:8080"
+
+  # ALB 역할. 요청을 api1, api2에 번갈아(라운드 로빈) 보낸다
+  nginx:
+    image: nginx:1.27
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+    cpuset: "7"
+    mem_limit: 256m
     sysctls:
-      # Tomcat accept-count(2000)가 실제로 쓰이려면 OS 연결 대기열도 커야 한다
       net.core.somaxconn: 4096
     ulimits:
       nofile: 65535
     depends_on:
-      redis:
-        condition: service_healthy
+      - api1
+      - api2
 
   archiver:
     build: ../archiver
@@ -95,11 +122,11 @@ services:
     image: grafana/k6:latest
     profiles: ["k6"]
     environment:
-      BASE_URL: http://api:8080
+      BASE_URL: http://nginx
       JWT_SECRET: loadtest-jwt-secret-only-for-local-load-test-0123456789
     volumes:
       - ./:/scripts
-    cpuset: "7-10"
+    cpuset: "8-10"
     mem_limit: 2g
     ulimits:
       nofile: 65535
